@@ -1,0 +1,90 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  artifactName: 'tecnova-app'
+  remoteAppPath: '/home/vm2/tecnova-app'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate project'
+    jobs:
+      - job: ValidateFiles
+        displayName: 'Check required files'
+        steps:
+          - script: |
+              set -e
+              test -f frontend/index.html
+              test -f frontend/style.css
+              test -f frontend/script.js
+              test -f docker-compose.yml
+              echo "Required files found."
+            displayName: 'Validate required files'
+
+  - stage: Package
+    displayName: 'Package project'
+    dependsOn: Validate
+    jobs:
+      - job: PublishArtifact
+        displayName: 'Publish build artifact'
+        steps:
+          - task: CopyFiles@2
+            displayName: 'Copy project files to artifact staging'
+            inputs:
+              SourceFolder: '$(Build.SourcesDirectory)'
+              Contents: |
+                frontend/**
+                backend/**
+                docker-compose.yml
+                Dockerfile
+                Dockerfile.api
+              TargetFolder: '$(Build.ArtifactStagingDirectory)'
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish artifact'
+            inputs:
+              PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+              ArtifactName: '$(artifactName)'
+              publishLocation: 'Container'
+
+  - stage: Deploy
+    displayName: 'Deploy to VM2'
+    dependsOn: Package
+    jobs:
+      - deployment: DeployToVM2
+        displayName: 'Copy files and deploy with Docker Compose'
+        environment: 'vm2-app'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: $(artifactName)
+
+                - task: CopyFilesOverSSH@0
+                  displayName: 'Copy files to VM2 over SSH'
+                  inputs:
+                    sshEndpoint: 'vm2-ssh-connection'
+                    sourceFolder: '$(Pipeline.Workspace)/$(artifactName)'
+                    contents: '**'
+                    targetFolder: '$(remoteAppPath)'
+                    cleanTargetFolder: false
+                    overwrite: true
+
+                - task: SSH@0
+                  displayName: 'Run remote Docker Compose deployment'
+                  inputs:
+                    sshEndpoint: 'vm2-ssh-connection'
+                    runOptions: 'commands'
+                    commands: |
+                      set -e
+                      cd $(remoteAppPath)
+                      docker compose down || true
+                      docker compose up -d --build
+                      docker ps
+                    readyTimeout: '20000'
